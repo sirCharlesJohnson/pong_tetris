@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI SPACE PONGTRIS</title>
+    <style>
+        body {
+            margin: 0;
+            background: #000011;
+            color: #00ffff;
+            font-family: 'Courier New', monospace;
+            text-align: center;
+            overflow: hidden;
+        }
+        canvas {
+            border: 3px solid #00ffff;
+            box-shadow: 0 0 30px #00ffff;
+            image-rendering: pixelated;
+        }
+        h1 {
+            margin: 10px;
+            text-shadow: 0 0 20px #ff00ff;
+            letter-spacing: 4px;
+        }
+        .instructions {
+            max-width: 800px;
+            margin: 10px auto;
+            font-size: 18px;
+            color: #ff00ff;
+        }
+    </style>
+</head>
+<body>
+    <h1>🚀 ELON'S AI SPACE PONGTRIS 🤖</h1>
+    <canvas id="game" width="720" height="660"></canvas>
+    <div class="instructions">
+        ← → : Move  ↑ : Rotate  ↓ : Fast drop<br>
+        MOUSE / TOUCH : Move Optimus Paddle<br>
+        SPACE : Start / Restart  P : Pause  M : Toggle Music<br>
+        Scoreboard fixed + floating score feedback!
+    </div>
+
+    <script>
+        const canvas = document.getElementById('game');
+        const ctx = canvas.getContext('2d');
+        
+        const BLOCK_SIZE = 30;
+        const COLS = 10;
+        const ROWS = 20;
+        const GRID_WIDTH = COLS * BLOCK_SIZE;
+        const GRID_HEIGHT = ROWS * BLOCK_SIZE;
+        
+        // Game states
+        let gameState = 'start';
+        let score = 0;
+        let lives = 3;
+        let highScore = localStorage.getItem('pongtrisHigh') || 0;
+        let level = 1;
+        let totalLines = 0;
+        
+        let grid = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+        
+        const SHAPES = [
+            [[1,1,1,1]], [[1,1],[1,1]], [[0,1,0],[1,1,1]],
+            [[0,1,1],[1,1,0]], [[1,1,0],[0,1,1]],
+            [[1,0,0],[1,1,1]], [[0,0,1],[1,1,1]]
+        ];
+        const COLORS = ['#00ffff', '#ff00ff', '#ffff00', '#00ff00', '#ff8800', '#8800ff', '#ff0088'];
+        
+        let currentPiece = null;
+        let nextPieceIndex = Math.floor(Math.random() * SHAPES.length);
+        let dropInterval = 800;
+        let lastDropTime = 0;
+        let lastHorizontalMove = 0;
+        const HORIZONTAL_DELAY = 65;
+        
+        // Paddle & Ball
+        let paddle = { x: GRID_WIDTH / 2 - 60, y: GRID_HEIGHT - 25, width: 120, height: 18 };
+        let ball = { x: GRID_WIDTH / 2, y: GRID_HEIGHT - 100, radius: 12, vx: 4.8, vy: -5.8 };
+        
+        let floatingPoints = []; // ← NEW: floating score text
+        
+        const keys = {};
+        let audioCtx;
+        let musicPlaying = false;
+        let musicTimer = null;
+        
+        function createPiece() {
+            const index = nextPieceIndex;
+            nextPieceIndex = Math.floor(Math.random() * SHAPES.length);
+            return {
+                shape: SHAPES[index].map(row => [...row]),
+                x: Math.floor(COLS / 2) - Math.floor(SHAPES[index][0].length / 2),
+                y: 0,
+                color: COLORS[index]
+            };
+        }
+        
+        function collides(piece, dx = 0, dy = 0) {
+            if (!piece) return true;
+            for (let y = 0; y < piece.shape.length; y++) {
+                for (let x = 0; x < piece.shape[y].length; x++) {
+                    if (piece.shape[y][x] === 0) continue;
+                    const newX = piece.x + x + dx;
+                    const newY = piece.y + y + dy;
+                    if (newX < 0 || newX >= COLS || newY >= ROWS) return true;
+                    if (newY < 0) continue;
+                    if (grid[newY][newX] !== 0) return true;
+                }
+            }
+            return false;
+        }
+        
+        function rotatePiece() {
+            if (!currentPiece || gameState !== 'playing') return;
+            const original = currentPiece.shape;
+            const n = original.length;
+            const m = original[0].length;
+            const rotated = Array.from({ length: m }, () => Array(n).fill(0));
+            for (let i = 0; i < n; i++) {
+                for (let j = 0; j < m; j++) {
+                    rotated[j][n - 1 - i] = original[i][j];
+                }
+            }
+            currentPiece.shape = rotated;
+            if (collides(currentPiece)) currentPiece.shape = original;
+        }
+        
+        function mergePiece() {
+            if (!currentPiece) return;
+            for (let y = 0; y < currentPiece.shape.length; y++) {
+                for (let x = 0; x < currentPiece.shape[y].length; x++) {
+                    if (currentPiece.shape[y][x] === 0) continue;
+                    const gy = currentPiece.y + y;
+                    const gx = currentPiece.x + x;
+                    if (gy >= 0 && gy < ROWS && gx >= 0 && gx < COLS) {
+                        grid[gy][gx] = currentPiece.color;
+                    }
+                }
+            }
+        }
+        
+        function clearLines() {
+            let linesCleared = 0;
+            for (let y = ROWS - 1; y >= 0; y--) {
+                if (grid[y].every(cell => cell !== 0)) {
+                    grid.splice(y, 1);
+                    grid.unshift(Array(COLS).fill(0));
+                    linesCleared++;
+                    y++;
+                }
+            }
+            if (linesCleared > 0) {
+                const points = linesCleared * 120 * (linesCleared === 4 ? 2 : 1);
+                score += points;
+                floatingPoints.push({x: GRID_WIDTH / 2, y: 180, value: points, life: 90});
+                totalLines += linesCleared;
+                level = Math.floor(totalLines / 8) + 1;
+                dropInterval = Math.max(180, 850 - level * 55);
+                playLineClearSound();
+            }
+        }
+        
+        function resetBall() {
+            ball.x = GRID_WIDTH / 2 + (Math.random() * 100 - 50);
+            ball.y = GRID_HEIGHT / 2;
+            ball.vx = (Math.random() - 0.5) * 7;
+            ball.vy = -6.5;
+        }
+        
+        // =============== AUDIO ===============
+        function initAudio() {
+            if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        
+        function playSound(freq, duration, type = 'sine', volume = 0.3) {
+            if (!audioCtx) return;
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain).connect(audioCtx.destination);
+            osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+            osc.type = type;
+            gain.gain.value = volume;
+            osc.start();
+            gain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + duration);
+            osc.stop(audioCtx.currentTime + duration + 0.1);
+        }
+        
+        function playBounceSound() { playSound(620, 0.06, 'square', 0.4); setTimeout(() => playSound(880, 0.04, 'square', 0.2), 10); }
+        function playBlockHitSound() { playSound(920, 0.08, 'sawtooth', 0.35); }
+        function playLineClearSound() {
+            playSound(440, 0.1, 'sine', 0.5);
+            setTimeout(() => playSound(660, 0.1, 'sine', 0.5), 40);
+            setTimeout(() => playSound(880, 0.25, 'sine', 0.6), 90);
+        }
+        function playLifeLostSound() { playSound(280, 0.4, 'sine', 0.5); }
+        
+        // Background Music
+        function startBackgroundMusic() {
+            initAudio();
+            if (musicPlaying) return;
+            musicPlaying = true;
+            let step = 0;
+            const bassLine = [110, 98, 130, 98];
+            const melodyLine = [330, 392, 523, 440, 392, 330, 294, 261];
+            musicTimer = setInterval(() => {
+                if (!musicPlaying || gameState !== 'playing') return;
+                if (step % 4 === 0) playSound(bassLine[step % bassLine.length], 0.45, 'sine', 0.18);
+                playSound(melodyLine[step % melodyLine.length], 0.22, 'triangle', 0.22);
+                if (Math.random() > 0.65) playSound(880 + Math.random() * 300, 0.12, 'sine', 0.09);
+                if (step % 3 === 0) playSound(melodyLine[(step + 3) % melodyLine.length] * 1.5, 0.18, 'triangle', 0.11);
+                step++;
+            }, 165);
+        }
+        
+        function stopBackgroundMusic() {
+            musicPlaying = false;
+            if (musicTimer) clearInterval(musicTimer);
+            musicTimer = null;
+        }
+        
+        // =============== COLLISIONS + SCORING ===============
+        function handleBallCollisions() {
+            const prevX = ball.x;
+            const prevY = ball.y;
+            
+            ball.x += ball.vx;
+            if (ball.x - ball.radius < 0 || ball.x + ball.radius > GRID_WIDTH) {
+                ball.vx = -ball.vx;
+                ball.x = Math.max(ball.radius, Math.min(GRID_WIDTH - ball.radius, ball.x));
+                playBounceSound();
+                score += 5;                     // ← Score for wall bounce
+            }
+            
+            ball.y += ball.vy;
+            if (ball.y - ball.radius < 0) {
+                ball.y = ball.radius;
+                ball.vy = -ball.vy;
+                playBounceSound();
+                score += 5;
+            }
+            
+            // Paddle
+            if (ball.vy > 0 &&
+                ball.y + ball.radius > paddle.y &&
+                ball.y - ball.radius < paddle.y + paddle.height &&
+                ball.x > paddle.x && ball.x < paddle.x + paddle.width) {
+                ball.y = paddle.y - ball.radius;
+                ball.vy = -Math.abs(ball.vy) - 0.7;
+                const hitPos = (ball.x - (paddle.x + paddle.width / 2)) / (paddle.width / 2);
+                ball.vx = hitPos * 8.5;
+                playBounceSound();
+                score += 10;                    // ← Score for paddle hit
+            }
+            
+            // Blocks
+            const r = ball.radius;
+            const minX = Math.max(0, Math.floor((ball.x - r) / BLOCK_SIZE));
+            const maxX = Math.min(COLS - 1, Math.floor((ball.x + r) / BLOCK_SIZE));
+            const minY = Math.max(0, Math.floor((ball.y - r) / BLOCK_SIZE));
+            const maxY = Math.min(ROWS - 1, Math.floor((ball.y + r) / BLOCK_SIZE));
+            
+            let hitBlock = false;
+            for (let y = minY; y <= maxY; y++) {
+                for (let x = minX; x <= maxX; x++) {
+                    if (grid[y] && grid[y][x] !== 0) {
+                        grid[y][x] = 0;
+                        hitBlock = true;
+                        score += 25;            // ← Increased score per block
+                    }
+                }
+            }
+            
+            if (hitBlock) {
+                const dx = ball.x - prevX;
+                const dy = ball.y - prevY;
+                if (Math.abs(dy) > Math.abs(dx) * 0.7) ball.vy = -ball.vy * 1.03;
+                else ball.vx = -ball.vx * 1.03;
+                if (Math.random() > 0.5) ball.vx += (Math.random() - 0.5) * 3;
+                playBlockHitSound();
+                
+                // Floating score feedback
+                floatingPoints.push({
+                    x: ball.x,
+                    y: ball.y - 20,
+                    value: 25,
+                    life: 55
+                });
+            }
+            
+            // Ball lost
+            if (ball.y > canvas.height + 30) {
+                lives--;
+                playLifeLostSound();
+                if (lives <= 0) {
+                    gameState = 'gameover';
+                    stopBackgroundMusic();
+                    if (score > highScore) {
+                        highScore = score;
+                        localStorage.setItem('pongtrisHigh', highScore);
+                    }
+                } else {
+                    resetBall();
+                }
+            }
+        }
+        
+        function drawRobotBlock(x, y, color) {
+            ctx.fillStyle = color;
+            ctx.shadowBlur = 18;
+            ctx.shadowColor = color;
+            ctx.fillRect(x, y, BLOCK_SIZE, BLOCK_SIZE);
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = '#ffffff22';
+            ctx.fillRect(x + 4, y + 4, BLOCK_SIZE - 8, BLOCK_SIZE - 8);
+            ctx.strokeStyle = '#00000044';
+            ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.moveTo(x + 8, y + 8); ctx.lineTo(x + BLOCK_SIZE - 8, y + BLOCK_SIZE - 8); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(x + BLOCK_SIZE - 8, y + 8); ctx.lineTo(x + 8, y + BLOCK_SIZE - 8); ctx.stroke();
+            ctx.fillStyle = '#ffff88';
+            ctx.fillRect(x + BLOCK_SIZE / 2 - 4, y + 8, 8, 4);
+        }
+        
+        function draw() {
+            ctx.fillStyle = '#000022';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            // Stars
+            ctx.fillStyle = '#ffffff';
+            for (let i = 0; i < 120; i++) {
+                const x = (i * 17) % canvas.width;
+                const y = (i * 23) % canvas.height;
+                ctx.globalAlpha = 0.5 + Math.sin(Date.now() / 400 + i) * 0.5;
+                ctx.fillRect(x, y, 2, 2);
+            }
+            ctx.globalAlpha = 1;
+            
+            if (gameState === 'start') {
+                ctx.fillStyle = '#00ffff';
+                ctx.font = 'bold 48px Courier New';
+                ctx.fillText('AI SPACE PONGTRIS', 65, 210);
+                ctx.font = 'bold 26px Courier New';
+                ctx.fillStyle = '#ffff00';
+                ctx.fillText('ELON + OPTIMUS + NEURAL PROBE', 55, 270);
+                ctx.fillStyle = '#ff00ff';
+                ctx.font = '24px Courier New';
+                ctx.fillText('PRESS SPACE or CLICK to LAUNCH', 95, 370);
+                return;
+            }
+            
+            // Grid
+            ctx.fillStyle = '#001122';
+            ctx.fillRect(0, 0, GRID_WIDTH, GRID_HEIGHT);
+            ctx.strokeStyle = '#00ffff22';
+            ctx.lineWidth = 1;
+            for (let x = 0; x <= COLS; x++) { ctx.beginPath(); ctx.moveTo(x * BLOCK_SIZE, 0); ctx.lineTo(x * BLOCK_SIZE, GRID_HEIGHT); ctx.stroke(); }
+            for (let y = 0; y <= ROWS; y++) { ctx.beginPath(); ctx.moveTo(0, y * BLOCK_SIZE); ctx.lineTo(GRID_WIDTH, y * BLOCK_SIZE); ctx.stroke(); }
+            
+            // Stacked blocks
+            for (let y = 0; y < ROWS; y++) {
+                for (let x = 0; x < COLS; x++) {
+                    if (grid[y][x]) drawRobotBlock(x * BLOCK_SIZE, y * BLOCK_SIZE, grid[y][x]);
+                }
+            }
+            
+            // Current piece
+            if (currentPiece && gameState === 'playing') {
+                ctx.shadowBlur = 24;
+                ctx.shadowColor = currentPiece.color;
+                for (let y = 0; y < currentPiece.shape.length; y++) {
+                    for (let x = 0; x < currentPiece.shape[y].length; x++) {
+                        if (currentPiece.shape[y][x]) {
+                            drawRobotBlock((currentPiece.x + x) * BLOCK_SIZE, (currentPiece.y + y) * BLOCK_SIZE, currentPiece.color);
+                        }
+                    }
+                }
+                ctx.shadowBlur = 0;
+            }
+            
+            // Paddle
+            ctx.fillStyle = '#00ff88';
+            ctx.shadowBlur = 28;
+            ctx.shadowColor = '#00ff88';
+            ctx.fillRect(paddle.x, paddle.y, paddle.width, paddle.height);
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(paddle.x + 12, paddle.y + 5, paddle.width - 24, 6);
+            
+            // Ball
+            ctx.shadowBlur = 35;
+            ctx.shadowColor = '#ffff00';
+            ctx.fillStyle = '#ffff00';
+            ctx.beginPath();
+            ctx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.shadowBlur = 0;
+            
+            // Sidebar
+            ctx.fillStyle = '#112233';
+            ctx.fillRect(GRID_WIDTH, 0, canvas.width - GRID_WIDTH, canvas.height);
+            
+            ctx.fillStyle = '#00ffff';
+            ctx.font = 'bold 24px Courier New';
+            ctx.fillText('SCORE', GRID_WIDTH + 25, 55);
+            ctx.fillStyle = '#ffff00';
+            ctx.font = 'bold 38px Courier New';
+            ctx.fillText(score.toString().padStart(6, '0'), GRID_WIDTH + 25, 98);
+            
+            ctx.fillStyle = '#00ffff';
+            ctx.font = 'bold 24px Courier New';
+            ctx.fillText('LEVEL', GRID_WIDTH + 25, 155);
+            ctx.fillStyle = '#ffff00';
+            ctx.font = 'bold 38px Courier New';
+            ctx.fillText(level.toString().padStart(2, '0'), GRID_WIDTH + 35, 195);
+            
+            ctx.fillStyle = '#00ffff';
+            ctx.font = 'bold 24px Courier New';
+            ctx.fillText('LIVES', GRID_WIDTH + 25, 245);
+            ctx.fillStyle = '#ff00ff';
+            ctx.font = 'bold 36px Courier New';
+            ctx.fillText('❤️'.repeat(lives), GRID_WIDTH + 32, 280);
+            
+            ctx.fillStyle = '#00ffff';
+            ctx.font = '18px Courier New';
+            ctx.fillText('HIGH', GRID_WIDTH + 25, 330);
+            ctx.fillStyle = '#ffff00';
+            ctx.fillText(highScore.toString().padStart(6, '0'), GRID_WIDTH + 25, 355);
+            
+            ctx.fillStyle = musicPlaying ? '#00ff88' : '#888888';
+            ctx.font = 'bold 18px Courier New';
+            ctx.fillText(musicPlaying ? '♪ MUSIC ON' : '♪ MUSIC OFF', GRID_WIDTH + 22, 410);
+            
+            // Next piece
+            ctx.fillStyle = '#00ffff';
+            ctx.font = '18px Courier New';
+            ctx.fillText('NEXT', GRID_WIDTH + 25, 445);
+            const nextShape = SHAPES[nextPieceIndex];
+            const px = GRID_WIDTH + 45;
+            const py = 470;
+            ctx.shadowBlur = 14;
+            ctx.shadowColor = COLORS[nextPieceIndex];
+            for (let y = 0; y < nextShape.length; y++) {
+                for (let x = 0; x < nextShape[y].length; x++) {
+                    if (nextShape[y][x]) ctx.fillRect(px + x * 22, py + y * 22, 20, 20);
+                }
+            }
+            ctx.shadowBlur = 0;
+            
+            ctx.fillStyle = '#ff00ff';
+            ctx.font = 'bold 22px Courier New';
+            ctx.fillText("AI ARMY", GRID_WIDTH + 28, 590);
+            
+            // Floating points
+            ctx.font = 'bold 18px Courier New';
+            for (let i = floatingPoints.length - 1; i >= 0; i--) {
+                const p = floatingPoints[i];
+                ctx.globalAlpha = p.life / 55;
+                ctx.fillStyle = '#ffff00';
+                ctx.fillText('+' + p.value, p.x, p.y);
+                p.life--;
+                p.y -= 1.2;
+                if (p.life <= 0) floatingPoints.splice(i, 1);
+            }
+            ctx.globalAlpha = 1;
+            
+            // Overlays
+            if (gameState === 'paused') {
+                ctx.fillStyle = 'rgba(0,0,0,0.8)';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = '#00ffff';
+                ctx.font = 'bold 48px Courier New';
+                ctx.fillText('PAUSED', 210, 280);
+            }
+            
+            if (gameState === 'gameover') {
+                ctx.fillStyle = 'rgba(0,0,0,0.88)';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = '#ff0000';
+                ctx.font = 'bold 52px Courier New';
+                ctx.fillText('GAME OVER', 105, 240);
+                ctx.fillStyle = '#ffff00';
+                ctx.font = 'bold 32px Courier New';
+                ctx.fillText('FINAL SCORE: ' + score, 125, 305);
+                ctx.fillStyle = '#00ffff';
+                ctx.font = '24px Courier New';
+                ctx.fillText('PRESS R or CLICK to RESTART', 105, 370);
+            }
+        }
+        
+        function update(timestamp) {
+            if (gameState !== 'playing') return;
+            
+            if (!currentPiece) {
+                currentPiece = createPiece();
+                if (collides(currentPiece)) {
+                    gameState = 'gameover';
+                    stopBackgroundMusic();
+                    if (score > highScore) {
+                        highScore = score;
+                        localStorage.setItem('pongtrisHigh', highScore);
+                    }
+                    return;
+                }
+            }
+            
+            if (timestamp - lastDropTime > dropInterval) {
+                if (!collides(currentPiece, 0, 1)) {
+                    currentPiece.y++;
+                } else {
+                    mergePiece();
+                    clearLines();
+                    currentPiece = null;
+                }
+                lastDropTime = timestamp;
+            }
+            
+            const now = Date.now();
+            if (keys['ArrowLeft'] && now - lastHorizontalMove > HORIZONTAL_DELAY) {
+                if (!collides(currentPiece, -1, 0)) currentPiece.x--;
+                lastHorizontalMove = now;
+            }
+            if (keys['ArrowRight'] && now - lastHorizontalMove > HORIZONTAL_DELAY) {
+                if (!collides(currentPiece, 1, 0)) currentPiece.x++;
+                lastHorizontalMove = now;
+            }
+            if (keys['ArrowDown']) {
+                if (!collides(currentPiece, 0, 1)) {
+                    currentPiece.y++;
+                    score += 3;
+                }
+            }
+            
+            handleBallCollisions();
+        }
+        
+        function gameLoop(timestamp) {
+            update(timestamp);
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+        
+        window.addEventListener('keydown', e => {
+            keys[e.key] = true;
+            if (gameState === 'start' && (e.key === ' ' || e.key === 'Spacebar')) startNewGame();
+            if (gameState === 'playing') {
+                if (e.key === 'ArrowUp') rotatePiece();
+                if (e.key === 'p' || e.key === 'P') { gameState = 'paused'; stopBackgroundMusic(); }
+                if (e.key === 'm' || e.key === 'M') musicPlaying ? stopBackgroundMusic() : startBackgroundMusic();
+            }
+            if (gameState === 'paused' && (e.key === 'p' || e.key === 'P')) {
+                gameState = 'playing';
+                startBackgroundMusic();
+            }
+            if (gameState === 'gameover' && (e.key === 'r' || e.key === 'R')) startNewGame();
+        });
+        
+        window.addEventListener('keyup', e => { keys[e.key] = false; });
+        
+        function startNewGame() {
+            initAudio();
+            grid = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+            score = 0;
+            lives = 3;
+            level = 1;
+            totalLines = 0;
+            dropInterval = 800;
+            currentPiece = null;
+            nextPieceIndex = Math.floor(Math.random() * SHAPES.length);
+            paddle.x = GRID_WIDTH / 2 - 60;
+            floatingPoints = [];
+            resetBall();
+            gameState = 'playing';
+            lastDropTime = Date.now();
+            lastHorizontalMove = Date.now();
+            startBackgroundMusic();
+        }
+        
+        function updatePaddle(clientX) {
+            const rect = canvas.getBoundingClientRect();
+            paddle.x = clientX - rect.left - paddle.width / 2;
+            if (paddle.x < 0) paddle.x = 0;
+            if (paddle.x + paddle.width > GRID_WIDTH) paddle.x = GRID_WIDTH - paddle.width;
+        }
+        
+        canvas.addEventListener('mousemove', e => { if (gameState === 'playing') updatePaddle(e.clientX); });
+        canvas.addEventListener('touchmove', e => { e.preventDefault(); if (gameState === 'playing') updatePaddle(e.touches[0].clientX); });
+        canvas.addEventListener('mousedown', () => { if (gameState === 'start' || gameState === 'gameover') startNewGame(); });
+        
+        requestAnimationFrame(gameLoop);
+    </script>
+</body>
+</html>
